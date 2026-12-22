@@ -233,6 +233,11 @@ dialog::backdrop{background:rgba(15,12,18,.55)}
 .send.waiting-back{border-color:var(--warn);box-shadow:inset 3px 0 0 var(--warn)}
 .back-hint{margin:0 13px 11px;padding:7px 10px;border-radius:7px;font-size:12px;
   background:var(--card);color:var(--warn);line-height:1.6;border:1px solid var(--warn-line)}
+/* 內容重複警示 */
+.risk{margin:0 13px 9px;padding:7px 11px;border-radius:7px;font-size:12px;line-height:1.65}
+.risk b{display:inline-block;margin-right:6px;font-weight:700}
+.risk.high{background:var(--crit-soft);color:var(--crit)}
+.risk.mid{background:var(--warn-soft);color:var(--warn)}
 .btn.go{background:var(--btn);color:var(--btn-ink)}
 .btn.go:hover{background:var(--btn-h)}
 a.btn.go{text-decoration:none}
@@ -301,6 +306,8 @@ kbd{background:var(--card);border:1px solid var(--line);border-bottom-width:2px;
       <div class="stat al"><b id="s-del">0</b><span>待刪貼文</span></div>
       <div class="stat"><b id="s-week">0</b><span>近 7 天貼文</span></div>
     </div>
+
+    <div class="pace" id="backup-warn"></div>
 
     <div class="card" id="c-due">
       <h3>排程到期 <span class="tag crit" id="s-due2">0</span></h3>
@@ -538,6 +545,7 @@ const blank={
   settings:{keepDays:0,
     // 發文節奏：同一帳號短時間連貼多個社團最容易被 FB 鎖，這裡強制拉開間隔
     pacing:{on:true,minGap:10,maxGap:20,dailyCap:8},
+    lastBackupAt:0,
     nextAt:0}
 };
 /** 物件的完整欄位表（也是新增物件時的預設值） */
@@ -555,7 +563,7 @@ function migrate(d){
   const obj=v=>(v&&typeof v==='object'&&!Array.isArray(v))?v:{};
   const src=obj(d);
   const x=Object.assign(structuredClone(blank),src);
-  x.groups   =arr(src.groups).map(g=>({ruleDelDays:0,platform:'fb',...g}));
+  x.groups   =arr(src.groups).map(g=>({ruleDelDays:0,platform:'fb',health:'ok',...g}));
   x.templates=arr(src.templates);
   x.listings =arr(src.listings).map(l=>({...structuredClone(LISTING_FIELDS),...l,
                 photos:Array.isArray(l.photos)?l.photos:[]}));
@@ -572,6 +580,7 @@ function migrate(d){
   pc.dailyCap=Math.max(1,+pc.dailyCap||1);
   pc.on=pc.on!==false;
   x.settings.nextAt=+x.settings.nextAt||0;
+  x.settings.lastBackupAt=+x.settings.lastBackupAt||0;
   x.settings.keepDays=Math.max(0,+x.settings.keepDays||0);
   return x;
 }
@@ -707,7 +716,7 @@ const lastPost=gid=>db.logs.filter(l=>l.groupId===gid&&!l.deletedAt)
 function groupState(g){
   const last=lastPost(g.id);
   if(!last)return{ready:true,left:0,last:null};
-  const left=Math.max(0,(g.cooldown||0)-daysSince(last.at));
+  const left=Math.max(0,effCooldown(g)-daysSince(last.at));
   return{ready:left<=0,left,last};
 }
 const byId=(arr,id)=>arr.find(x=>x.id===id)||null;
@@ -1071,9 +1080,22 @@ const SEL=(label,id,opts,cur)=>
 /* =========================================================
    社團
    ========================================================= */
+/* 社團狀態：被刪過文、被警告過的社團要記下來。
+   房仲最常見的不是被 FB 演算法鎖，是被版主盯上然後踢出去。 */
+const HEALTH=[
+  ['ok','正常','照設定的冷卻天數貼。'],
+  ['warned','被提醒過／被刪過文','冷卻會自動加倍，貼之前多想一下。'],
+  ['paused','暫停不貼','不會出現在「全選可貼」，避免手滑又貼。'],
+  ['removed','已被踢出／已退出','同上，但保留歷史紀錄不刪掉。'],
+];
+const healthOf=g=>(g&&g.health)||'ok';
+const healthBlocked=g=>['paused','removed'].includes(healthOf(g));
+/** 被警告過的社團，冷卻直接加倍 */
+const effCooldown=g=>(g.cooldown||0)*(healthOf(g)==='warned'?2:1);
+
 function editGroup(g){
   const isNew=!g;
-  g=g||{id:uid(),name:'',url:'',area:'',cooldown:5,members:'',note:'',ruleDelDays:0,platform:'fb'};
+  g=g||{id:uid(),name:'',url:'',area:'',cooldown:5,members:'',note:'',ruleDelDays:0,platform:'fb',health:'ok'};
   const th=isThreads(g);
   openDlg(isNew?'新增發布目標':'編輯發布目標',
     `<div class="field"><label for="f-plat">平台</label>
@@ -1092,6 +1114,11 @@ function editGroup(g){
     </div>
     <div class="hint" id="f-rd-hint" style="margin:-5px 0 13px"></div>`+
     F('社團人數','f-mem',g.members,'text','2.3萬')+
+    `<div class="field"><label for="f-health">狀態</label>
+       <select id="f-health">${HEALTH.map(([k,n,d])=>
+         `<option${k===(g.health||'ok')?' selected':''}>${esc(n)}</option>`).join('')}</select>
+       <div class="hint" id="f-health-hint" style="margin-top:5px"></div>
+     </div>`+
     TA('備註（版規、貼文限制）','f-note',g.note,70),
     ()=>{
       const name=$('#f-name').value.trim();
@@ -1100,7 +1127,8 @@ function editGroup(g){
         url:$('#f-url').value.trim(),area:$('#f-area').value.trim(),
         cooldown:Math.max(0,+$('#f-cd').value||0),
         ruleDelDays:Math.max(0,+$('#f-rd').value||0),
-        members:$('#f-mem').value.trim(),note:$('#f-note').value.trim()});
+        members:$('#f-mem').value.trim(),note:$('#f-note').value.trim(),
+        health:HEALTH[$('#f-health').selectedIndex][0]});
       if(isNew)db.groups.push(g);
       save();render();toast(isNew?'已新增':'已更新');
     });
@@ -1124,9 +1152,14 @@ function editGroup(g){
         ? `填 0 ＝ 跟著設定頁的預設 <b>${g0} 天</b>（今天貼約 ${fmtDate(Date.now()+g0*DAY)}）。`
         : `目前不會提醒刪文。填天數就會到期排進待刪清單。`);
   };
+  const syncHealth=()=>{
+    const h=HEALTH[$('#f-health').selectedIndex];
+    $('#f-health-hint').textContent=h?h[2]:'';
+  };
   $('#f-plat').addEventListener('change',syncPlat);
   $('#f-rd').addEventListener('input',syncKeep);
-  syncPlat();syncKeep();
+  $('#f-health').addEventListener('change',syncHealth);
+  syncPlat();syncKeep();syncHealth();
 }
 /** 批次新增：一行一個社團，貼完一次建好。
  *  接受「名稱 網址」「網址 名稱」或只有網址三種寫法，網址沒名字就從網址猜。 */
@@ -1204,10 +1237,13 @@ function renderGroups(){
       .filter(Boolean).map(esc).join(' · ');
     return `<div class="item"><div class="row">
       <div style="min-width:0;flex:1">
-        <div class="t"><span class="tag ${th?'th':'br'}">${th?'Threads':'FB 社團'}</span> ${esc(g.name)}</div>
+        <div class="t"><span class="tag ${th?'th':'br'}">${th?'Threads':'FB 社團'}</span> ${esc(g.name)}
+          ${healthOf(g)!=='ok'?`<span class="tag ${healthBlocked(g)?'crit':'warn'}">${esc(HEALTH.find(h=>h[0]===healthOf(g))[1])}</span>`:''}</div>
         <div class="m">${meta}${g.note?'<br>'+esc(g.note):''}</div>
       </div>
-      <span class="tag ${st.ready?'ok':'warn'}">${st.ready?'可貼':'還有 '+st.left+' 天'}</span>
+      ${healthBlocked(g)
+        ? `<span class="tag crit">不貼</span>`
+        : `<span class="tag ${st.ready?'ok':'warn'}">${st.ready?'可貼':'還有 '+st.left+' 天'}</span>`}
       ${!th&&g.url?`<a class="btn g sm" href="${esc(g.url)}" target="_blank" rel="noopener noreferrer">開啟</a>`:''}
       <button class="btn g sm" data-ge="${g.id}">編輯</button>
       <button class="btn g sm" data-gd="${g.id}">刪除</button>
@@ -1602,7 +1638,22 @@ function renderSched(){
 /* =========================================================
    今日待辦
    ========================================================= */
+/** 資料全在這台瀏覽器裡。清一次快取就全沒，這比帳號被鎖更常發生。 */
+const BACKUP_DAYS=14;
+function renderBackupWarn(){
+  const el=$('#backup-warn');if(!el)return;
+  const hasData=db.groups.length||db.listings.length||db.logs.length;
+  const last=db.settings.lastBackupAt||0;
+  const days=last?daysSince(last):null;
+  if(!hasData||(days!==null&&days<BACKUP_DAYS)){el.className='pace';el.innerHTML='';return;}
+  el.className='pace stop';
+  el.innerHTML=`<b>${last?`已經 ${days} 天沒備份了`:'還沒備份過'}</b>`+
+    `<span>資料只存在這台電腦的瀏覽器，清快取或換電腦就全沒。`+
+    `到「設定 → 匯出 JSON」存一份，30 秒的事。</span>`;
+}
+
 function renderHome(){
+  renderBackupWarn();
   const states=db.groups.map(g=>({g,st:groupState(g)}));
   const ready=states.filter(x=>x.st.ready);
   const cool=states.filter(x=>!x.st.ready).sort((a,b)=>a.st.left-b.st.left);
@@ -1734,6 +1785,62 @@ function renderMake(){
   $('#m-cnt').textContent=picked.length+' 個社團';
   renderSend();
 }
+/* =========================================================
+   內容重複偵測
+   節奏控制擋的是「貼太快」，這裡擋的是「貼一樣的字」。
+   跨社團貼相同內容是 FB 判定垃圾訊息的頭號特徵，比速度更致命。
+   ========================================================= */
+const normText=s=>String(s||'').replace(/\s+/g,'')
+  .replace(/[，。、！？：；（）()「」『』【】\[\]\-—–·.…~〜!?,:;"'`　]/g,'');
+function bigrams(s){const o=new Set();for(let i=0;i<s.length-1;i++)o.add(s.slice(i,i+2));return o;}
+/** 兩段中文有多像（0～1）。用相鄰兩字當特徵，比逐字比對準。 */
+function similarity(a,b){
+  const A=bigrams(normText(a)),B=bigrams(normText(b));
+  if(!A.size||!B.size)return 0;
+  let n=0;A.forEach(x=>{if(B.has(x))n++;});
+  return 2*n/(A.size+B.size);
+}
+const DUPE_DAYS=21;
+/** 這一則貼出去有什麼內容風險 */
+function contentRisk(gid,texts){
+  const txt=texts[gid]||'';
+  const out=[];
+  if(normText(txt).length<10)return out;
+
+  // (1) 同一批裡跟別的社團撞文
+  let worst=null;
+  picked.forEach((o,k)=>{
+    if(o===gid)return;
+    const s=similarity(txt,texts[o]);
+    if(!worst||s>worst.s)worst={s,k:k+1,name:byId(db.groups,o)?.name||''};
+  });
+  if(worst&&worst.s>=0.75)out.push({lv:worst.s>=0.95?'high':'mid',
+    msg:worst.s>=0.95
+      ? `和第 ${worst.k} 則「${worst.name}」<b>一字不差</b> —— 換一篇模板，或展開改幾句`
+      : `和第 ${worst.k} 則「${worst.name}」有 ${Math.round(worst.s*100)}% 像`});
+
+  // (2) 最近貼過幾乎一樣的東西
+  const since=Date.now()-DUPE_DAYS*DAY;
+  let hist=null;
+  db.logs.forEach(l=>{
+    if(l.at<since||!l.text||l.groupId===gid)return;
+    const s=similarity(txt,l.text);
+    if(!hist||s>hist.s)hist={s,l};
+  });
+  if(hist&&hist.s>=0.85)out.push({lv:hist.s>=0.95?'high':'mid',
+    msg:`${daysSince(hist.l.at)} 天前貼到「${byId(db.groups,hist.l.groupId)?.name||'其他社團'}」的幾乎一樣（${Math.round(hist.s*100)}%）`});
+
+  // (3) 同一個物件最近才轟過這個社團 —— 版主最容易注意到的就是這個
+  const lid=$('#m-listing').value;
+  if(lid){
+    const prev=db.logs.filter(l=>l.groupId===gid&&l.listingId===lid&&l.at>=since)
+      .sort((a,b)=>b.at-a.at)[0];
+    if(prev)out.push({lv:'mid',
+      msg:`這個物件 ${daysSince(prev.at)} 天前貼過這個社團，版主會注意到`});
+  }
+  return out;
+}
+
 function renderSend(){
   const el=$('#send-list');
   const ps=pacingState();
@@ -1743,6 +1850,8 @@ function renderSend(){
   if(da)da.className='btn sm'+((db.settings.pacing||{}).on?' g':'');
   if(!picked.length){el.innerHTML='<div class="empty">左邊選社團後，這裡會為每個社團各產生一份文案。</div>';return;}
   if(!srcTemplates().length){el.innerHTML='<div class="empty">先在 STEP 1 選文案來源。</div>';return;}
+  // 先把全部文案算好，比對才有得比
+  const texts={};picked.forEach((g,i)=>{texts[g]=textFor(g,i);});
   el.innerHTML=picked.map((gid,i)=>{
     const g=byId(db.groups,gid);if(!g)return '';
     const t=tplForGid(gid,i), txt=textFor(gid,i), open=openFold===gid;
@@ -1774,6 +1883,8 @@ function renderSend(){
       </div>
       ${over?`<div class="over-warn">超過 Threads 上限 ${txt.length-THREADS_MAX} 字，貼上去會被截斷。展開改短，或到「模板」建一篇「${THREADS_CAT}」。</div>`:''}
       ${waitingBack?`<div class="back-hint">分頁已開、文案已複製。貼完回來按「標記已貼」—— 沒按的話冷卻和今日額度都不會算。</div>`:''}
+      ${posted[gid]?'':contentRisk(gid,texts).map(r=>
+        `<div class="risk ${r.lv}"><b>${r.lv==='high'?'內容重複':'注意'}</b>${r.msg}</div>`).join('')}
       ${open?`<div class="send-b">
         <div class="send-txt" contenteditable="true" data-draft="${gid}">${esc(txt)}</div>
         <div class="hint" style="margin-top:6px">可以直接在這裡改，改完的內容只影響這個目標。${th?'　Threads 上限 '+THREADS_MAX+' 字。':''}</div>
@@ -1869,7 +1980,8 @@ $('#m-groups').addEventListener('change',e=>{
   renderMake();
 });
 $('#m-all').addEventListener('click',()=>{
-  db.groups.forEach(g=>{if(groupState(g).ready&&!picked.includes(g.id))picked.push(g.id);});
+  // 暫停／已被踢出的社團不該被一鍵全選進來
+  db.groups.forEach(g=>{if(!healthBlocked(g)&&groupState(g).ready&&!picked.includes(g.id))picked.push(g.id);});
   renderMake();});
 $('#m-none').addEventListener('click',()=>{picked=[];drafts={};posted={};opened={};renderMake();});
 $('#m-openall').addEventListener('click',()=>{
@@ -2256,6 +2368,7 @@ $('#x-out').addEventListener('click',async()=>{
   a.href=URL.createObjectURL(b);
   a.download=`社團貼文助手-備份-${fmtDate(Date.now()).replace(/\//g,'')}.json`;
   a.click();URL.revokeObjectURL(a.href);
+  db.settings.lastBackupAt=Date.now();save();render();
   const mb=(b.size/1048576).toFixed(1);
   toast(`已匯出（含 ${ids.length} 張照片，${mb} MB）`);
 });
