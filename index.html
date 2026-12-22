@@ -228,6 +228,14 @@ dialog::backdrop{background:rgba(15,12,18,.55)}
 .over-warn{margin:0 13px 11px;padding:7px 10px;border-radius:7px;font-size:12px;
   background:var(--crit-soft);color:var(--crit);line-height:1.6}
 .tag small{opacity:.7;font-size:10.5px}
+/* 開了分頁還沒回報的卡片：只用左側色條，不要整張染黃，
+   不然同色系的倒數按鈕會糊進背景看不見 */
+.send.waiting-back{border-color:var(--warn);box-shadow:inset 3px 0 0 var(--warn)}
+.back-hint{margin:0 13px 11px;padding:7px 10px;border-radius:7px;font-size:12px;
+  background:var(--card);color:var(--warn);line-height:1.6;border:1px solid var(--warn-line)}
+.btn.go{background:var(--btn);color:var(--btn-ink)}
+.btn.go:hover{background:var(--btn-h)}
+a.btn.go{text-decoration:none}
 
 .bar{height:5px;border-radius:3px;background:var(--line);overflow:hidden;min-width:60px}
 .bar i{display:block;height:100%;background:var(--brand);border-radius:3px}
@@ -381,6 +389,7 @@ kbd{background:var(--card);border:1px solid var(--line);border-bottom-width:2px;
   <!-- ============ 社團 ============ -->
   <section class="view" id="v-groups">
     <div class="row"><h2>社團清單</h2><div class="sp"></div>
+      <button class="btn g" id="g-bulk">批次新增</button>
       <button class="btn" id="g-add">新增社團</button></div>
     <p class="sub">冷卻天數＝同一社團最少間隔幾天才再貼一次。地區型社團建議 5～7 天，大型買賣社團 3 天。有些社團版規要求限時刪文，填在「版規限時刪文」欄，貼完會自動排進待刪清單。</p>
     <div class="card"><div id="g-list"></div></div>
@@ -1119,6 +1128,69 @@ function editGroup(g){
   $('#f-rd').addEventListener('input',syncKeep);
   syncPlat();syncKeep();
 }
+/** 批次新增：一行一個社團，貼完一次建好。
+ *  接受「名稱 網址」「網址 名稱」或只有網址三種寫法，網址沒名字就從網址猜。 */
+function parseBulkGroups(text){
+  const out=[],bad=[];
+  String(text||'').split('\n').forEach(raw=>{
+    const line=raw.trim();
+    if(!line)return;
+    const m=line.match(/https?:\/\/\S+/);
+    const url=m?m[0].replace(/[),.、]+$/,''):'';
+    let name=line.replace(url,'').replace(/[\t|｜,，\-–—]+/g,' ').trim();
+    if(!name&&url){
+      // 從 facebook.com/groups/xxx 取最後一段當暫定名稱
+      const seg=url.split('?')[0].replace(/\/+$/,'').split('/').pop();
+      name=decodeURIComponent(seg||'').replace(/[-_]+/g,' ').trim();
+    }
+    if(!name){bad.push(line);return;}
+    out.push({name,url});
+  });
+  return{rows:out,bad};
+}
+function bulkAddGroups(){
+  openDlg('批次新增發布目標',
+    `<p class="hint" style="margin-bottom:10px">
+       一行一個。從 FB 把社團名稱和網址貼過來就好，順序不拘，只有網址也可以。
+     </p>
+     <div class="field"><label for="f-bulk">清單</label>
+       <textarea id="f-bulk" style="min-height:140px"
+         placeholder="新莊買屋賣屋交流 https://www.facebook.com/groups/123456&#10;幸福路鄰居團 https://www.facebook.com/groups/234567&#10;https://www.facebook.com/groups/345678"></textarea></div>
+     <div class="grid g3">
+       <div>${SEL('平台','f-bulk-plat',['Facebook 社團','Threads'],'Facebook 社團')}</div>
+       <div>${F('冷卻天數','f-bulk-cd','5','number')}</div>
+       <div>${F('保留天數（0＝用預設）','f-bulk-rd','0','number')}</div>
+     </div>
+     <div class="hint" id="f-bulk-out">貼上後會先列出讀到幾個，確認沒問題再按儲存。</div>`,
+    ()=>{
+      const{rows,bad}=parseBulkGroups($('#f-bulk').value);
+      if(!rows.length){toast('沒讀到任何一行');return false;}
+      const plat=$('#f-bulk-plat').value==='Threads'?'threads':'fb';
+      const cd=Math.max(0,+$('#f-bulk-cd').value||0);
+      const rd=Math.max(0,+$('#f-bulk-rd').value||0);
+      let add=0,dup=0;
+      rows.forEach(r=>{
+        // 同網址或同名稱就當重複，不要建出兩筆一樣的
+        const exists=db.groups.some(g=>(r.url&&g.url===r.url)||g.name===r.name);
+        if(exists){dup++;return;}
+        db.groups.push({id:uid(),name:r.name,url:r.url,area:'',cooldown:cd,
+          members:'',note:'',ruleDelDays:rd,platform:plat});
+        add++;
+      });
+      save();render();
+      toast(`新增 ${add} 個${dup?`，跳過 ${dup} 個重複`:''}${bad.length?`，${bad.length} 行讀不懂`:''}`);
+    });
+  const preview=()=>{
+    const{rows,bad}=parseBulkGroups($('#f-bulk').value);
+    $('#f-bulk-out').innerHTML=rows.length
+      ? `讀到 <b>${rows.length}</b> 個：`+rows.slice(0,6).map(r=>esc(r.name)).join('、')
+        +(rows.length>6?` …等 ${rows.length} 個`:'')
+        +(bad.length?`<br><b style="color:var(--crit)">${bad.length} 行讀不懂會跳過</b>`:'')
+      : '貼上後會先列出讀到幾個，確認沒問題再按儲存。';
+  };
+  $('#f-bulk').addEventListener('input',preview);
+}
+
 function renderGroups(){
   const el=$('#g-list');
   if(!db.groups.length){
@@ -1601,6 +1673,8 @@ function renderHome(){
 let picked=[];                 // 保持選取順序，輪替才穩定
 let drafts={};                 // groupId -> 使用者改過的文案
 let posted={};                 // groupId -> true（這一輪已標記）
+let opened={};                 // groupId -> 開過分頁的時間，用來提醒他回來按已貼
+function markOpened(gid){opened[gid]=Date.now();renderSend();}
 let openFold=null;
 
 function srcTemplates(){
@@ -1674,14 +1748,20 @@ function renderSend(){
     const t=tplForGid(gid,i), txt=textFor(gid,i), open=openFold===gid;
     const th=isThreads(g), over=th&&txt.length>THREADS_MAX;
     const locked=!posted[gid]&&!ps.ok;
+    const waitingBack=!!opened[gid]&&!posted[gid];   // 開了分頁還沒回報
     const label=posted[gid]?'✓ 已貼'
       :(locked?(ps.why==='cap'?'今日已滿':`<span data-wait>等 ${fmtWait(ps.wait)}</span>`)
              :'標記已貼');
     // Threads 官方發文連結可以直接把文案帶進去，FB 社團只能開頁面自己貼
+    // 一個動作做完兩件事：文案進剪貼簿、分頁開好。少一次點擊，也不會忘了複製。
+    // 開過之後主要動作就變成「標記已貼」，這顆退成次要，不要兩顆紅的搶
+    const goCls=(waitingBack||posted[gid])?'btn g sm':'btn sm go';
     const openBtn=th
-      ? `<a class="btn g sm" href="${esc(threadsIntent(txt))}" target="_blank" rel="noopener noreferrer">開 Threads（帶入文案）</a>`
-      : (g.url?`<a class="btn g sm" href="${esc(g.url)}" target="_blank" rel="noopener noreferrer">開社團</a>`:'');
-    return `<div class="send ${posted[gid]?'posted':''} ${locked?'locked':''}">
+      ? `<a class="${goCls}" href="${esc(threadsIntent(txt))}" target="_blank" rel="noopener noreferrer"
+           data-opened="${gid}">開 Threads（已帶文案）</a>`
+      : (g.url?`<button class="${goCls}" data-go="${gid}">${waitingBack?'再開一次':'複製並開社團'}</button>`
+             :`<span class="tag warn">沒填網址</span>`);
+    return `<div class="send ${posted[gid]?'posted':''} ${locked?'locked':''} ${waitingBack?'waiting-back':''}">
       <div class="send-h">
         <span class="tag ${th?'th':'br'} num">${i+1}</span>
         <div class="t">${th?'<span class="tag th">Threads</span> ':''}${esc(g.name)}</div>
@@ -1693,6 +1773,7 @@ function renderSend(){
         <button class="btn sm ${posted[gid]?'done':''}${locked?(ps.why==='cap'?' full':' waiting'):''}" data-post="${gid}"${locked?' disabled':''}>${label}</button>
       </div>
       ${over?`<div class="over-warn">超過 Threads 上限 ${txt.length-THREADS_MAX} 字，貼上去會被截斷。展開改短，或到「模板」建一篇「${THREADS_CAT}」。</div>`:''}
+      ${waitingBack?`<div class="back-hint">分頁已開、文案已複製。貼完回來按「標記已貼」—— 沒按的話冷卻和今日額度都不會算。</div>`:''}
       ${open?`<div class="send-b">
         <div class="send-txt" contenteditable="true" data-draft="${gid}">${esc(txt)}</div>
         <div class="hint" style="margin-top:6px">可以直接在這裡改，改完的內容只影響這個目標。${th?'　Threads 上限 '+THREADS_MAX+' 字。':''}</div>
@@ -1790,7 +1871,7 @@ $('#m-groups').addEventListener('change',e=>{
 $('#m-all').addEventListener('click',()=>{
   db.groups.forEach(g=>{if(groupState(g).ready&&!picked.includes(g.id))picked.push(g.id);});
   renderMake();});
-$('#m-none').addEventListener('click',()=>{picked=[];drafts={};posted={};renderMake();});
+$('#m-none').addEventListener('click',()=>{picked=[];drafts={};posted={};opened={};renderMake();});
 $('#m-openall').addEventListener('click',()=>{
   const urls=picked.map(id=>byId(db.groups,id)).filter(g=>g&&g.url).map(g=>g.url);
   if(!urls.length){toast('已選社團沒有填網址');return;}
@@ -1808,10 +1889,25 @@ $('#m-doneall').addEventListener('click',()=>{
   save();render();toast(`已記錄 ${todo.length} 筆貼文`);
 });
 
-/* 倒數每秒跳一次；時間到就重畫把按鈕解鎖 */
+/* 倒數每秒跳一次；時間到就重畫把按鈕解鎖，並主動叫他一聲 */
+let wasWaiting=false;
+const BASE_TITLE=document.title;
 setInterval(()=>{
-  if(!$('#v-make').classList.contains('on'))return;
   const ps=pacingState();
+  const onMake=$('#v-make').classList.contains('on');
+  // 解鎖的瞬間提醒一次 —— 他多半切去 FB 了，不會盯著這個分頁
+  if(wasWaiting&&ps.ok&&picked.some(g=>!posted[g])){
+    const next=picked.find(g=>!posted[g]);
+    const name=byId(db.groups,next)?.name||'下一個目標';
+    document.title='✅ 可以貼了 — '+BASE_TITLE;
+    toast('可以貼下一則了：'+name);
+    if('Notification' in window&&Notification.permission==='granted'){
+      try{new Notification('可以貼下一則了',{body:name,tag:'pace-ready'});}catch(e){}
+    }
+  }
+  if(!ps.ok)document.title=BASE_TITLE;
+  wasWaiting=!ps.ok&&ps.why==='gap';
+  if(!onMake)return;
   const spans=document.querySelectorAll('#send-list [data-wait],#pace-bar [data-wait]');
   if(ps.ok||ps.why==='cap'){if(spans.length)renderSend();return;}
   spans.forEach(sp=>sp.textContent='等 '+fmtWait(ps.wait));
@@ -1827,13 +1923,26 @@ async function copyText(txt){
   }
 }
 $('#send-list').addEventListener('click',async e=>{
-  const b=e.target.closest('[data-fold],[data-copy],[data-post]');if(!b)return;
+  const b=e.target.closest('[data-fold],[data-copy],[data-post],[data-go],[data-opened]');
+  if(!b)return;
   const d=b.dataset;
   if(d.fold){openFold=openFold===d.fold?null:d.fold;renderSend();return;}
   if(d.copy){
     const i=picked.indexOf(d.copy);
     const ok=await copyText(textFor(d.copy,i));
     toast(ok?'已複製，去社團貼上':'複製失敗，請展開後手動選取');
+    return;
+  }
+  // Threads 的連結本身就帶文案，只要記一下他已經出發了
+  if(d.opened){markOpened(d.opened);return;}
+  if(d.go){
+    const gid=d.go, g=byId(db.groups,gid);
+    const i=picked.indexOf(gid);
+    const ok=await copyText(textFor(gid,i));
+    // 必須在這個點擊事件裡直接開，延後開會被瀏覽器當成彈出視窗擋掉
+    if(g&&g.url)window.open(g.url,'_blank','noopener');
+    markOpened(gid);
+    toast(ok?'文案已複製，貼上就好':'分頁開了，但複製失敗，請展開手動選取');
     return;
   }
   if(d.post){
@@ -2175,7 +2284,7 @@ $('#x-file').addEventListener('change',e=>{
 $('#x-reset').addEventListener('click',async()=>{
   if(!confirm('會清空社團、模板、物件、排程、紀錄、照片全部資料，無法復原。確定？'))return;
   if(!confirm('再確認一次：真的要清空嗎？'))return;
-  db=structuredClone(blank);picked=[];drafts={};posted={};
+  db=structuredClone(blank);picked=[];drafts={};posted={};opened={};
   save();
   await IDB.clear();          // 照片存在別的地方，要一起清
   render();renderProfile();toast('已清空');
@@ -2371,6 +2480,7 @@ $('#t-seed').addEventListener('click',()=>{
    全域事件
    ========================================================= */
 $('#g-add').addEventListener('click',()=>editGroup());
+$('#g-bulk').addEventListener('click',bulkAddGroups);
 $('#t-add').addEventListener('click',()=>editTpl());
 $('#l-add').addEventListener('click',()=>editListing());
 $('#q-add').addEventListener('click',()=>editSched());
@@ -2425,7 +2535,7 @@ document.addEventListener('click',e=>{
     const s=byId(db.schedule,d.qgo);
     $('#m-src').value=s.src; $('#m-listing').value=s.listingId;
     picked=s.groupIds.filter(id=>byId(db.groups,id));
-    drafts={};posted={};openFold=null;
+    drafts={};posted={};opened={};openFold=null;
     go('make');toast('已帶入排程內容');
   }
   if(d.deldone){
