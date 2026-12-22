@@ -227,6 +227,7 @@ dialog::backdrop{background:rgba(15,12,18,.55)}
 .tag.crit{background:var(--crit-soft);color:var(--crit);border-color:transparent}
 .over-warn{margin:0 13px 11px;padding:7px 10px;border-radius:7px;font-size:12px;
   background:var(--crit-soft);color:var(--crit);line-height:1.6}
+.tag small{opacity:.7;font-size:10.5px}
 
 .bar{height:5px;border-radius:3px;background:var(--line);overflow:hidden;min-width:60px}
 .bar i{display:block;height:100%;background:var(--brand);border-radius:3px}
@@ -459,11 +460,12 @@ kbd{background:var(--card);border:1px solid var(--line);border-bottom-width:2px;
 
           <h3>貼文保留與提醒</h3>
           <div class="field">
-            <label for="p-keep">預設保留天數（0 = 不自動排入待刪）</label>
+            <label for="p-keep">預設保留天數（0 = 不提醒刪）</label>
             <input id="p-keep" type="number" min="0" placeholder="30">
             <div class="hint" style="margin-top:5px">
-              設 30 就是每則貼文滿 30 天會進待刪清單，用來定期清版面。
-              個別社團有版規限時的話，以社團設定優先。
+              設 30 就是每則貼文滿 30 天進待刪清單，用來定期清版面。<br>
+              <b>優先順序：</b>單篇設定 → 各社團的保留天數 → 這裡的預設。
+              單篇可以在「紀錄」按「刪文日」個別調。
             </div>
           </div>
           <div class="row" style="margin-top:4px">
@@ -713,7 +715,7 @@ function delReasons(log){
   if(log.flag==='需更正')rs.push('資訊要更正');
   if(log.expireAt&&Date.now()>=log.expireAt){
     const g=byId(db.groups,log.groupId);
-    rs.push(g&&g.ruleDelDays>0?'版規限時已到':'保留期滿，該清版面');
+    rs.push(g&&g.ruleDelDays>0?`已滿 ${g.ruleDelDays} 天該刪了`:'保留期滿，該清版面');
   }
   return rs;
 }
@@ -1077,8 +1079,9 @@ function editGroup(g){
     `<div class="grid g3">
       <div>${F('地區 / 分類','f-area',g.area,'text','新莊')}</div>
       <div>${F('冷卻天數','f-cd',g.cooldown,'number')}</div>
-      <div>${F('版規限時刪文（天，0=無）','f-rd',g.ruleDelDays,'number')}</div>
-    </div>`+
+      <div>${F('貼文保留天數','f-rd',g.ruleDelDays,'number','0')}</div>
+    </div>
+    <div class="hint" id="f-rd-hint" style="margin:-5px 0 13px"></div>`+
     F('社團人數','f-mem',g.members,'text','2.3萬')+
     TA('備註（版規、貼文限制）','f-note',g.note,70),
     ()=>{
@@ -1100,10 +1103,21 @@ function editGroup(g){
       : 'FB 社團請把社團網址貼上，才能一鍵開啟。';
     $('#f-url').closest('.field').style.display=t?'none':'';
     $('#f-mem').closest('.field').style.display=t?'none':'';
-    $('#f-rd').closest('.field').style.display=t?'none':'';
+  };
+  // 保留天數直接換算成日期給他看，不用自己心算
+  const syncKeep=()=>{
+    const d=Math.max(0,+$('#f-rd').value||0);
+    const g0=db.settings.keepDays||0;
+    $('#f-rd-hint').innerHTML=d>0
+      ? `貼出去 <b>${d} 天</b>後提醒你刪，今天貼就是 <b>${fmtDate(Date.now()+d*DAY)}</b>。`+
+        `社團版規有限時，或你想定期清版面，都填這裡。`
+      : (g0>0
+        ? `填 0 ＝ 跟著設定頁的預設 <b>${g0} 天</b>（今天貼約 ${fmtDate(Date.now()+g0*DAY)}）。`
+        : `目前不會提醒刪文。填天數就會到期排進待刪清單。`);
   };
   $('#f-plat').addEventListener('change',syncPlat);
-  syncPlat();
+  $('#f-rd').addEventListener('input',syncKeep);
+  syncPlat();syncKeep();
 }
 function renderGroups(){
   const el=$('#g-list');
@@ -1114,7 +1128,7 @@ function renderGroups(){
   el.innerHTML=db.groups.map(g=>{
     const st=groupState(g),th=isThreads(g);
     const meta=[g.area,!th&&g.members?g.members+'人':'',`冷卻 ${g.cooldown} 天`,
-      !th&&g.ruleDelDays>0?`版規 ${g.ruleDelDays} 天內刪`:'',ago(st.last?.at)]
+      g.ruleDelDays>0?`貼後 ${g.ruleDelDays} 天提醒刪`:'',ago(st.last?.at)]
       .filter(Boolean).map(esc).join(' · ');
     return `<div class="item"><div class="row">
       <div style="min-width:0;flex:1">
@@ -1996,13 +2010,47 @@ function renderPerf(){
   </tr>`).join('')}</tbody></table></div>
   <p class="hint" style="margin-top:9px">「每則平均」＝這個社團平均一則貼文帶來幾組私訊。數字低的社團可以拉長冷卻天數，把力氣挪到高的那幾個。</p>`;
 }
+/** 單篇改刪文日。不同社團同一則物件，想留多久常常不一樣，所以要能個別調。 */
+function editExpire(l){
+  const g=byId(db.groups,l.groupId);
+  const toInput=ts=>{const d=new Date(ts);
+    return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;};
+  openDlg('設定刪文日',
+    `<p class="hint" style="margin-bottom:12px">
+       <b>${esc(g?g.name:'（目標已刪除）')}</b>　${fmtDate(l.at)} 貼的${l.listingName?'　'+esc(l.listingName):''}<br>
+       到了這天，這則會出現在「今日待辦」的待刪清單提醒你。
+       FB 沒有開放代刪貼文，所以還是要自己過去按刪除。
+     </p>
+     <div class="field"><label for="f-exp">預計刪除日</label>
+       <input id="f-exp" type="date" value="${l.expireAt?toInput(l.expireAt):''}"></div>
+     <div class="row">
+       <button type="button" class="btn g sm" data-expadd="7">＋7 天</button>
+       <button type="button" class="btn g sm" data-expadd="14">＋14 天</button>
+       <button type="button" class="btn g sm" data-expadd="30">＋30 天</button>
+       <button type="button" class="btn g sm" data-expadd="0">今天就刪</button>
+       <button type="button" class="btn g sm" id="f-exp-never">不用刪</button>
+     </div>`,
+    ()=>{
+      const v=$('#f-exp').value;
+      l.expireAt=v?new Date(v+'T09:00:00').getTime():null;
+      l.snoozeUntil=null;        // 重新指定日期就不該還壓著「先留著」
+      save();render();
+      toast(v?`已設 ${fmtDate(l.expireAt)} 提醒刪`:'已取消這則的刪文提醒');
+    });
+  $('#dlg-b').querySelectorAll('[data-expadd]').forEach(b=>
+    b.addEventListener('click',()=>{
+      $('#f-exp').value=toInput(Date.now()+(+b.dataset.expadd)*DAY);
+    }));
+  $('#f-exp-never').addEventListener('click',()=>{$('#f-exp').value='';});
+}
+
 function renderLog(){
   const el=$('#log-list');
   const logs=[...db.logs].sort((a,b)=>b.at-a.at).slice(0,200);
   if(!logs.length){el.innerHTML='<div class="empty">還沒有貼文紀錄。</div>';return;}
   el.innerHTML=`<div class="tbl-wrap"><table><thead><tr>
     <th style="width:100px">日期</th><th>社團</th><th>模板 / 物件</th>
-    <th class="r" style="width:60px">私訊</th><th>狀態</th><th style="width:200px"></th>
+    <th class="r" style="width:56px">私訊</th><th style="width:150px">刪文狀態</th><th style="width:255px"></th>
   </tr></thead><tbody>${logs.map(l=>{
     const g=byId(db.groups,l.groupId);
     const rs=delReasons(l);
@@ -2010,8 +2058,8 @@ function renderLog(){
     const state=l.deletedAt?`<span class="tag">已刪 ${fmtDate(l.deletedAt)}</span>`
       : rs.length?`<span class="tag crit">${esc(rs[0])}</span>`
       : snoozed?`<span class="tag warn">${fmtDate(l.snoozeUntil)} 再提醒</span>`
-      : l.expireAt?`<span class="tag">${Math.ceil((l.expireAt-Date.now())/DAY)} 天後到期</span>`
-      : '<span class="tag ok">上架中</span>';
+      : l.expireAt?`<span class="tag">${fmtDate(l.expireAt)} 刪<small> · 還有 ${Math.ceil((l.expireAt-Date.now())/DAY)} 天</small></span>`
+      : '<span class="tag ok">不刪</span>';
     return `<tr>
       <td class="num">${fmtDate(l.at)}</td>
       <td>${esc(g?g.name:'（已刪除）')}</td>
@@ -2020,6 +2068,7 @@ function renderLog(){
       <td>${state}</td>
       <td class="row" style="gap:5px;flex-wrap:nowrap">
         <button class="btn g sm" data-lead="${l.id}">＋私訊</button>
+        ${l.deletedAt?'':`<button class="btn g sm" data-exp="${l.id}" title="設定這則哪天要刪">刪文日</button>`}
         ${l.deletedAt?'':`<button class="btn g sm" data-fix="${l.id}" title="標記需更正，會排進待刪清單">${l.flag==='需更正'?'取消更正':'需更正'}</button>`}
         <button class="btn g sm" data-logd="${l.id}">刪</button>
       </td>
@@ -2330,7 +2379,7 @@ document.addEventListener('click',e=>{
   const b=e.target.closest('button[data-ge],button[data-gd],button[data-te],button[data-tc],'+
     'button[data-td],button[data-le],button[data-ld],button[data-logd],button[data-qe],'+
     'button[data-qd],button[data-qdone],button[data-qgo],button[data-deldone],'+
-    'button[data-delskip],button[data-lead],button[data-fix]');
+    'button[data-delskip],button[data-lead],button[data-fix],button[data-exp]');
   if(!b)return;
   const d=b.dataset;
 
@@ -2397,6 +2446,7 @@ document.addEventListener('click',e=>{
     l.flag=l.flag==='需更正'?'':'需更正';save();render();
     toast(l.flag?'已標記需更正':'已取消');
   }
+  if(d.exp)editExpire(byId(db.logs,d.exp));
 });
 
 /* =========================================================
