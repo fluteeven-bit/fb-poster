@@ -286,6 +286,40 @@ kbd{background:var(--card);border:1px solid var(--line);border-bottom-width:2px;
 #ai-prompt{white-space:pre-wrap;font-size:12.5px;line-height:1.7;background:var(--bg);
   border:1px solid var(--line);border-radius:8px;padding:12px;max-height:300px;
   overflow:auto;font-family:ui-monospace,"Cascadia Code",Consolas,monospace}
+
+/* ── 下架攔截牆 ──
+   有成交未下架的貼文時，一進來就擋在最前面。擋得住才有用。 */
+#wall{position:fixed;inset:0;z-index:900;background:rgba(0,0,0,.55);
+  display:none;align-items:center;justify-content:center;padding:20px}
+#wall.on{display:flex}
+#wall .box{background:var(--card);border-radius:14px;max-width:560px;width:100%;
+  padding:26px 24px;box-shadow:0 18px 50px rgba(0,0,0,.3);max-height:88vh;overflow:auto}
+#wall h2{margin:0 0 6px;font-size:21px;color:var(--crit)}
+#wall .big{font-size:40px;font-weight:800;color:var(--crit);line-height:1.1;margin:14px 0 4px}
+#wall ul{margin:12px 0 0;padding-left:19px;font-size:13.5px;color:var(--ink2);line-height:1.85}
+#wall .acts{display:flex;gap:9px;margin-top:20px;flex-wrap:wrap}
+#wall .acts .btn{flex:1;min-width:140px;justify-content:center}
+
+/* ── 產生貼文的擋板 ── */
+#make-block{display:none;border:1px solid var(--crit);border-left:4px solid var(--crit);
+  background:var(--crit-soft);border-radius:11px;padding:18px 20px;margin-bottom:18px}
+#make-block.on{display:block}
+#make-block h3{margin:0 0 7px;color:var(--crit);font-size:16px}
+#make-block p{margin:0 0 13px;font-size:13.5px;line-height:1.75;color:var(--ink2)}
+#make-block .acts{display:flex;gap:9px;flex-wrap:wrap}
+
+/* ── 下架精靈 ── */
+.wz-head{display:flex;align-items:baseline;gap:9px;margin-bottom:13px}
+.wz-head .n{font-size:13px;color:var(--ink3)}
+.wz-card{border:1px solid var(--line);border-left:3px solid var(--crit);border-radius:10px;
+  padding:15px 16px;background:var(--bg);margin-bottom:15px}
+.wz-card .g{font-size:17px;font-weight:700;margin-bottom:5px}
+.wz-card .m{font-size:13px;color:var(--ink2);line-height:1.8}
+.wz-steps{font-size:13px;color:var(--ink2);line-height:1.9;margin:0 0 16px;padding-left:19px}
+.wz-acts{display:flex;gap:8px;flex-wrap:wrap}
+.wz-acts .btn{flex:1;min-width:120px;justify-content:center}
+.wz-bar{height:5px;border-radius:3px;background:var(--line);overflow:hidden;margin-bottom:15px}
+.wz-bar i{display:block;height:100%;background:var(--crit);transition:width .25s}
 </style>
 </head>
 <body>
@@ -315,10 +349,14 @@ kbd{background:var(--card);border:1px solid var(--line);border-bottom-width:2px;
     </div>
 
     <div class="card" id="c-del">
-      <h3>該刪的貼文 <span class="tag crit" id="s-del2">0</span></h3>
-      <p class="hint" style="margin-bottom:10px">
-        FB 沒有開放代刪貼文的介面，所以這裡列出「哪一則、在哪個社團、為什麼該刪」，
-        點「開社團」過去刪掉後回來按「已刪除」。
+      <div class="row" style="align-items:baseline">
+        <h3 style="margin:0">該刪的貼文 <span class="tag crit" id="s-del2">0</span></h3>
+        <div class="sp"></div>
+        <button class="btn" id="del-wizard">▶ 一鍵連續下架</button>
+      </div>
+      <p class="hint" style="margin:8px 0 10px">
+        FB 在 2024 年 4 月收掉社團介面，沒有任何程式能代你刪貼文——只有你本人進去刪。
+        按「一鍵連續下架」，系統會一則一則把社團開給你，刪完回來按一下就跳下一則。
       </p>
       <div id="del-list"></div>
     </div>
@@ -338,7 +376,21 @@ kbd{background:var(--card);border:1px solid var(--line);border-bottom-width:2px;
   <section class="view" id="v-make">
     <h2>產生貼文</h2>
     <p class="sub">選好來源和社團，右邊會為每個社團各自產生一份文案。同分類有多個模板時會自動輪替，避免多社團貼出一模一樣的字。</p>
-    <div class="split">
+
+    <!-- 舊的沒下架，新的先不給上架 -->
+    <div id="make-block">
+      <h3>⚠ 先把該下架的處理掉</h3>
+      <p>
+        你有 <b id="mb-n">0</b> 則已成交／資訊要更正的貼文還掛在社團上。<br>
+        在舊廣告還掛著的時候繼續貼新的，等於把風險越疊越高。
+      </p>
+      <div class="acts">
+        <button class="btn" id="mb-go">去下架（<span id="mb-n2">0</span> 則）</button>
+        <button class="btn g" id="mb-ignore">我知道風險，還是要貼</button>
+      </div>
+    </div>
+
+    <div class="split" id="make-body">
       <div>
         <div class="card">
           <div class="step">STEP 1</div>
@@ -428,7 +480,15 @@ kbd{background:var(--card);border:1px solid var(--line);border-bottom-width:2px;
       <div id="perf"></div>
     </div>
     <div class="card">
-      <h3>貼文紀錄</h3>
+      <div class="row" style="align-items:baseline">
+        <h3 style="margin:0">貼文紀錄</h3>
+        <div class="sp"></div>
+        <button class="btn g sm" id="x-audit">⬇ 匯出下架紀錄（CSV）</button>
+      </div>
+      <p class="hint" style="margin:8px 0 12px">
+        每則的「貼出日 / 應下架日 / 實際下架日」都在裡面。萬一被客訴或檢舉，
+        這張表就是你有在管理廣告的證據——Excel 可以直接開。
+      </p>
       <div id="log-list"></div>
     </div>
   </section>
@@ -521,6 +581,25 @@ kbd{background:var(--card);border:1px solid var(--line);border-bottom-width:2px;
     </div>
   </section>
 </main>
+
+<!-- ============ 下架攔截牆 ============ -->
+<div id="wall" role="dialog" aria-modal="true" aria-labelledby="wall-h">
+  <div class="box">
+    <h2 id="wall-h">⚠ 有貼文該下架了</h2>
+    <p class="hint" style="margin:0">這些是已成交或資訊要更正的物件，還掛在社團上。</p>
+    <div class="big" id="wall-n">0</div>
+    <div style="font-size:14px;color:var(--ink2)">則貼文等你去 FB 刪掉</div>
+    <ul id="wall-list"></ul>
+    <div class="acts">
+      <button class="btn" id="wall-go">開始下架</button>
+      <button class="btn g" id="wall-skip">我等一下處理</button>
+    </div>
+    <p class="hint" style="margin:13px 0 0">
+      已成交的物件還掛著廣告，受《不動產經紀業管理條例》與公平交易法規範。
+      這道提醒擋在最前面是刻意的。
+    </p>
+  </div>
+</div>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
@@ -739,6 +818,13 @@ function delReasons(log){
 }
 const pendingDeletes=()=>db.logs.map(l=>({log:l,rs:delReasons(l)}))
   .filter(x=>x.rs.length).sort((a,b)=>a.log.at-b.log.at);
+/* 「該刪」有兩種，嚴重度差很多：
+   ─ 廣告不實風險：物件已成交卻還掛在社團上、或資訊本身是錯的。
+     《不動產經紀業管理條例》《公平交易法》管的就是這一塊，所以這種會擋人。
+   ─ 只是該清版面：保留期滿。提醒就好，不擋。 */
+const RISK_REASONS=['物件已成交','資訊要更正'];
+const isRisky=rs=>rs.some(r=>RISK_REASONS.includes(r));
+const riskyDeletes=()=>pendingDeletes().filter(x=>isRisky(x.rs));
 const dueSchedules=()=>db.schedule.filter(s=>!s.doneAt&&s.at<=Date.now())
   .sort((a,b)=>a.at-b.at);
 
@@ -1430,7 +1516,16 @@ function editListing(l){
       save();render();
       const n=l.status==='已成交'&&wasStatus!=='已成交'
         ? db.logs.filter(x=>x.listingId===l.id&&!x.deletedAt).length : 0;
-      toast(n?`已成交，${n} 則舊貼文已排進待刪清單`:(isNew?'已新增物件':'已更新'));
+      toast(n?`已成交，${n} 則舊貼文要下架`:(isNew?'已新增物件':'已更新'));
+      /* 成交的那一刻就是風險開始累積的那一刻 ——
+         不要只丟一個 toast 讓他「記得之後處理」，直接把清單推到面前。 */
+      if(n)setTimeout(()=>{
+        if(confirm(`「${l.title}」已成交。\n\n`+
+          `這間房在 ${n} 則貼文裡還掛著廣告，現在要一則一則帶你去下架嗎？\n\n`+
+          `（按取消也沒關係，它們已經進到「今日待辦 → 該刪的貼文」）`)){
+          go('home');startWizard('risky');
+        }
+      },250);
     });
   wireListingDialog(l);
 }
@@ -2602,7 +2697,8 @@ document.addEventListener('click',e=>{
   const b=e.target.closest('button[data-ge],button[data-gd],button[data-te],button[data-tc],'+
     'button[data-td],button[data-le],button[data-ld],button[data-logd],button[data-qe],'+
     'button[data-qd],button[data-qdone],button[data-qgo],button[data-deldone],'+
-    'button[data-delskip],button[data-lead],button[data-fix],button[data-exp]');
+    'button[data-delskip],button[data-lead],button[data-fix],button[data-exp],'+
+    'button[data-wzdone],button[data-wzsnooze],button[data-wzskip]');
   if(!b)return;
   const d=b.dataset;
 
@@ -2670,6 +2766,175 @@ document.addEventListener('click',e=>{
     toast(l.flag?'已標記需更正':'已取消');
   }
   if(d.exp)editExpire(byId(db.logs,d.exp));
+
+  /* ── 刪掉系統裡的這筆紀錄（不是刪 FB 上的貼文）──
+     講清楚差別，否則會有人以為按了 FB 那篇就不見了。 */
+  if(d.logd){
+    const l=byId(db.logs,d.logd);
+    if(!l)return;
+    const g=byId(db.groups,l.groupId);
+    const live=!l.deletedAt;
+    if(confirm(
+      `刪掉這「一筆紀錄」？\n\n`+
+      `${fmtDate(l.at)}　${g?g.name:'（社團已刪除）'}`+
+      `${l.listingName?'　'+l.listingName:''}\n\n`+
+      `※ 這只是把你系統裡的帳本撕掉一頁，FB 上那篇貼文不會動。\n`+
+      (live?`※ 這則還沒標記下架，刪掉後就再也不會提醒你去 FB 刪。\n`:'')+
+      `※ 成效統計會少這一筆，無法復原。`)){
+      db.logs=db.logs.filter(x=>x.id!==d.logd);
+      save();render();toast('已刪除這筆紀錄');
+    }
+  }
+
+  /* ── 下架精靈的三顆按鈕 ── */
+  if(d.wzdone){
+    const l=byId(db.logs,d.wzdone);
+    if(l){l.deletedAt=Date.now();l.flag='';wzDone++;save();}
+    wizardNext();
+  }
+  if(d.wzsnooze){
+    const l=byId(db.logs,d.wzsnooze);
+    if(l){l.snoozeUntil=Date.now()+7*DAY;save();}
+    wizardNext();
+  }
+  if(d.wzskip)wizardNext();
+});
+
+/* =========================================================
+   下架稽核
+   FB 在 2024/04 收掉社團 API，程式不可能代你刪貼文。
+   所以這一段不是「自動刪」，是「讓你不可能漏掉」：
+     1 攔截牆 —— 有成交未下架的，一進來就擋在最前面
+     2 擋板   —— 舊的沒下架，新的不給上架
+     3 精靈   —— 一則一則帶著走，少按很多次
+     4 留證   —— 匯出下架紀錄，被問起時拿得出東西
+   ========================================================= */
+
+/* ── 1 攔截牆 ── */
+let wallDismissed=false;        // 只在這次開著的期間有效，重整就回來
+function renderWall(){
+  const el=$('#wall'), risky=riskyDeletes();
+  if(!risky.length){wallDismissed=false;el.classList.remove('on');return;}
+  if(wallDismissed){el.classList.remove('on');return;}
+  $('#wall-n').textContent=risky.length;
+  $('#wall-list').innerHTML=risky.slice(0,6).map(({log,rs})=>{
+    const g=byId(db.groups,log.groupId);
+    return `<li><b>${esc(g?g.name:'（社團已刪除）')}</b>`+
+      `${log.listingName?' · '+esc(log.listingName):''} — `+
+      `<span style="color:var(--crit)">${esc(rs.join('、'))}</span>`+
+      ` <small style="color:var(--ink3)">（${fmtDate(log.at)} 貼的）</small></li>`;
+  }).join('')+(risky.length>6
+    ? `<li style="color:var(--ink3)">…還有 ${risky.length-6} 則</li>` : '');
+  el.classList.add('on');
+}
+$('#wall-go').addEventListener('click',()=>{
+  wallDismissed=true;$('#wall').classList.remove('on');
+  go('home');startWizard('risky');
+});
+$('#wall-skip').addEventListener('click',()=>{
+  wallDismissed=true;$('#wall').classList.remove('on');
+  toast('記得今天要處理');
+});
+
+/* ── 2 產生貼文的擋板 ── */
+let makeOverride=false;
+function renderMakeBlock(){
+  const n=riskyDeletes().length;
+  if(!n)makeOverride=false;
+  const on=n>0&&!makeOverride;
+  $('#make-block').classList.toggle('on',on);
+  $('#make-body').style.display=on?'none':'';
+  $('#mb-n').textContent=n;$('#mb-n2').textContent=n;
+}
+$('#mb-go').addEventListener('click',()=>startWizard('risky'));
+// 待辦區的入口走「全部」——連保留期滿的一起清掉，順手
+$('#del-wizard').addEventListener('click',()=>startWizard('all'));
+$('#mb-ignore').addEventListener('click',()=>{
+  if(confirm('舊廣告還掛在社團上，現在繼續貼新的，風險是疊加的。\n\n確定先放著？')){
+    makeOverride=true;renderMakeBlock();
+  }
+});
+
+/* ── 3 下架精靈 ── */
+let wzQueue=[], wzIdx=0, wzDone=0;
+function startWizard(scope){
+  const items=scope==='risky'?riskyDeletes():pendingDeletes();
+  if(!items.length){toast('目前沒有要下架的貼文');return;}
+  wzQueue=items.map(x=>x.log.id); wzIdx=0; wzDone=0;
+  wizardShow();
+}
+function wizardNext(){
+  wzIdx++;
+  if(wzIdx>=wzQueue.length){
+    closeDlg();render();
+    toast(wzDone?`清理完成，${wzDone} 則已標記下架`:'已走完清單');
+    return;
+  }
+  wizardShow();
+}
+function wizardShow(){
+  const log=byId(db.logs,wzQueue[wzIdx]);
+  if(!log){wizardNext();return;}            // 中途被刪掉的就跳過
+  const g=byId(db.groups,log.groupId);
+  const rs=delReasons(log), th=isThreads(g);
+  const url=th?'https://www.threads.net/':(g&&g.url);
+  const pct=Math.round(wzIdx/wzQueue.length*100);
+  const html=
+    `<div class="wz-bar"><i style="width:${pct}%"></i></div>
+     <div class="wz-head">
+       <b style="font-size:15px">第 ${wzIdx+1} / ${wzQueue.length} 則</b>
+       <span class="n">已標記下架 ${wzDone} 則</span>
+     </div>
+     <div class="wz-card">
+       <div class="g">${esc(g?g.name:'（社團已刪除）')}</div>
+       <div class="m">${fmtDate(log.at)} 貼的${log.listingName?'　·　'+esc(log.listingName):''}
+         ${log.tplName?'　·　'+esc(log.tplName):''}<br>
+         <b style="color:var(--crit)">${esc(rs.length?rs.join('、'):'已不在待刪清單')}</b></div>
+     </div>
+     <ol class="wz-steps">
+       <li>按「開${th?'Threads':'社團'}」，會開一個新分頁</li>
+       <li>找到這篇貼文，點右上角「⋯」→ <b>刪除貼文</b></li>
+       <li>回到這裡，按「✓ 已經刪掉了」</li>
+     </ol>
+     <div class="wz-acts">
+       ${url?`<a class="btn g" href="${esc(url)}" target="_blank" rel="noopener noreferrer">↗ 開${th?'Threads':'社團'}</a>`
+            :`<button class="btn g" disabled>沒有填網址</button>`}
+       <button class="btn" data-wzdone="${log.id}">✓ 已經刪掉了</button>
+     </div>
+     <div class="wz-acts" style="margin-top:8px">
+       <button class="btn g" data-wzsnooze="${log.id}">先留著（7 天後再問）</button>
+       <button class="btn g" data-wzskip="1">跳過這則</button>
+     </div>`;
+  // 已經開著就只換內容——對同一個 dialog 再 showModal() 會爆掉
+  if($('#dlg').open){$('#dlg-h').textContent='下架清理';$('#dlg-b').innerHTML=html;}
+  else openDlg('下架清理',html,null,{readOnly:true});
+}
+
+/* ── 4 留證：匯出下架紀錄 ── */
+$('#x-audit').addEventListener('click',()=>{
+  if(!db.logs.length){toast('還沒有貼文紀錄');return;}
+  const q=s=>`"${String(s??'').replace(/"/g,'""')}"`;
+  const rows=[...db.logs].sort((a,b)=>b.at-a.at).map(l=>{
+    const g=byId(db.groups,l.groupId), rs=delReasons(l);
+    const state=l.deletedAt?'已下架'
+      :rs.length?'待下架：'+rs.join('、')
+      :l.expireAt?'排定下架':'無須下架';
+    const over=(!l.deletedAt&&l.expireAt&&Date.now()>=l.expireAt)
+      ? Math.floor((Date.now()-l.expireAt)/DAY) : '';
+    return [fmtDate(l.at), g?g.name:'（社團已刪除）', isThreads(g)?'Threads':'FB 社團',
+      l.listingName||'', l.tplName||'',
+      l.expireAt?fmtDate(l.expireAt):'', l.deletedAt?fmtDate(l.deletedAt):'',
+      state, over, l.leads||0].map(q).join(',');
+  });
+  const head=['貼出日期','發布目標','平台','物件','模板',
+    '應下架日','實際下架日','目前狀態','逾期天數','私訊數'].map(q).join(',');
+  // \ufeff 是 BOM：少了它 Excel 開中文會變亂碼
+  const b=new Blob(['\ufeff'+head+'\r\n'+rows.join('\r\n')],{type:'text/csv;charset=utf-8'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(b);
+  a.download=`廣告下架紀錄-${fmtDate(Date.now()).replace(/\//g,'')}.csv`;
+  a.click();URL.revokeObjectURL(a.href);
+  toast(`已匯出 ${rows.length} 筆下架紀錄`);
 });
 
 /* =========================================================
@@ -2695,8 +2960,24 @@ setInterval(checkDue,60000);
 function render(){
   renderHome();renderSched();renderGroups();renderTpls();
   renderListings();renderPerf();renderLog();renderMake();
+  renderMakeBlock();renderWall();
 }
 renderProfile();render();checkDue();
+
+/* Windows 排程每天早上用 ?check=1 把這一頁打開。
+   有該下架的，renderWall 已經擋在眼前了；沒有的話也要明講，
+   不然他會對著一個沒反應的畫面猜今天到底有沒有事。 */
+if(new URLSearchParams(location.search).has('check')&&!riskyDeletes().length){
+  const n=pendingDeletes().length;
+  openDlg('今天的下架檢查',
+    `<div style="text-align:center;padding:16px 0">
+       <div style="font-size:46px;line-height:1">✓</div>
+       <h3 style="margin:12px 0 7px">今天沒有「必須」下架的貼文</h3>
+       <p class="hint" style="margin:0">`+
+       (n?`不過還有 ${n} 則到了保留期，可以順手清一清版面。`
+         :'成交未下架、資訊要更正，都是零。可以關掉這一頁了。')+
+     `</p></div>`,null,{readOnly:true});
+}
 </script>
 </body>
 </html>
