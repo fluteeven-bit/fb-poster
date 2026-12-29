@@ -381,7 +381,7 @@ kbd{background:var(--card);border:1px solid var(--line);border-bottom-width:2px;
     <div id="make-block">
       <h3>⚠ 先把該下架的處理掉</h3>
       <p>
-        你有 <b id="mb-n">0</b> 則已成交／資訊要更正的貼文還掛在社團上。<br>
+        你有 <b id="mb-n">0</b> 則已成交／已下架／資訊要更正的貼文還掛在社團上。<br>
         在舊廣告還掛著的時候繼續貼新的，等於把風險越疊越高。
       </p>
       <div class="acts">
@@ -586,7 +586,7 @@ kbd{background:var(--card);border:1px solid var(--line);border-bottom-width:2px;
 <div id="wall" role="dialog" aria-modal="true" aria-labelledby="wall-h">
   <div class="box">
     <h2 id="wall-h">⚠ 有貼文該下架了</h2>
-    <p class="hint" style="margin:0">這些是已成交或資訊要更正的物件，還掛在社團上。</p>
+    <p class="hint" style="margin:0">這些物件已經成交、已下架（沒有委託了）或資訊要更正，廣告卻還掛在社團上。</p>
     <div class="big" id="wall-n">0</div>
     <div style="font-size:14px;color:var(--ink2)">則貼文等你去 FB 刪掉</div>
     <ul id="wall-list"></ul>
@@ -803,27 +803,31 @@ const byId=(arr,id)=>arr.find(x=>x.id===id)||null;
 /* =========================================================
    待刪判定 —— 四種情境集中在這裡
    ========================================================= */
+/* 「該刪」有兩種，嚴重度差很多：
+   ─ 廣告不實風險：物件已成交、或已下架（委託結束、屋主收回）卻還掛在社團上，
+     以及資訊本身是錯的。《不動產經紀業管理條例》《公平交易法》管的就是這一塊。
+     這種會擋人，而且「先留著」壓不掉 —— 不然按一下就等於幫他把風險藏起來七天。
+   ─ 只是該清版面：保留期滿。提醒就好，可以延後。 */
+const RISK_REASONS=['物件已成交','物件已下架','資訊要更正'];
+const isRisky=rs=>rs.some(r=>RISK_REASONS.includes(r));
+
 function delReasons(log){
   if(log.deletedAt)return [];
-  if(log.snoozeUntil&&Date.now()<log.snoozeUntil)return [];   // 「先留著」延後中
   const rs=[];
   const l=byId(db.listings,log.listingId);
   if(l&&l.status==='已成交')rs.push('物件已成交');
+  if(l&&l.status==='已下架')rs.push('物件已下架');   // 沒有委託了還掛著廣告，同樣是風險
   if(log.flag==='需更正')rs.push('資訊要更正');
   if(log.expireAt&&Date.now()>=log.expireAt){
     const g=byId(db.groups,log.groupId);
     rs.push(g&&g.ruleDelDays>0?`已滿 ${g.ruleDelDays} 天該刪了`:'保留期滿，該清版面');
   }
+  // 「先留著」只壓得住整理性的提醒，壓不住法規風險
+  if(log.snoozeUntil&&Date.now()<log.snoozeUntil)return rs.filter(r=>RISK_REASONS.includes(r));
   return rs;
 }
 const pendingDeletes=()=>db.logs.map(l=>({log:l,rs:delReasons(l)}))
   .filter(x=>x.rs.length).sort((a,b)=>a.log.at-b.log.at);
-/* 「該刪」有兩種，嚴重度差很多：
-   ─ 廣告不實風險：物件已成交卻還掛在社團上、或資訊本身是錯的。
-     《不動產經紀業管理條例》《公平交易法》管的就是這一塊，所以這種會擋人。
-   ─ 只是該清版面：保留期滿。提醒就好，不擋。 */
-const RISK_REASONS=['物件已成交','資訊要更正'];
-const isRisky=rs=>rs.some(r=>RISK_REASONS.includes(r));
 const riskyDeletes=()=>pendingDeletes().filter(x=>isRisky(x.rs));
 const dueSchedules=()=>db.schedule.filter(s=>!s.doneAt&&s.at<=Date.now())
   .sort((a,b)=>a.at-b.at);
@@ -1514,13 +1518,16 @@ function editListing(l){
         note:val('#f-note'),photos:[...draftPhotos]});
       if(isNew)db.listings.push(l);
       save();render();
-      const n=l.status==='已成交'&&wasStatus!=='已成交'
+      /* 不只「已成交」——「已下架」是委託結束、屋主收回，
+         這時還掛著廣告等於在賣一間你沒有委託權的房子，風險一樣。 */
+      const offMarket=s=>s==='已成交'||s==='已下架';
+      const n=offMarket(l.status)&&!offMarket(wasStatus)
         ? db.logs.filter(x=>x.listingId===l.id&&!x.deletedAt).length : 0;
-      toast(n?`已成交，${n} 則舊貼文要下架`:(isNew?'已新增物件':'已更新'));
-      /* 成交的那一刻就是風險開始累積的那一刻 ——
+      toast(n?`${l.status}，${n} 則舊貼文要下架`:(isNew?'已新增物件':'已更新'));
+      /* 成交／下架的那一刻就是風險開始累積的那一刻 ——
          不要只丟一個 toast 讓他「記得之後處理」，直接把清單推到面前。 */
       if(n)setTimeout(()=>{
-        if(confirm(`「${l.title}」已成交。\n\n`+
+        if(confirm(`「${l.title}」已改成「${l.status}」。\n\n`+
           `這間房在 ${n} 則貼文裡還掛著廣告，現在要一則一則帶你去下架嗎？\n\n`+
           `（按取消也沒關係，它們已經進到「今日待辦 → 該刪的貼文」）`)){
           go('home');startWizard('risky');
@@ -1783,7 +1790,7 @@ function renderHome(){
       </div>
       ${g&&g.url?`<a class="btn g sm" href="${esc(g.url)}" target="_blank" rel="noopener noreferrer">開社團</a>`:''}
       <button class="btn sm" data-deldone="${log.id}">已刪除</button>
-      <button class="btn g sm" data-delskip="${log.id}">先留著</button>
+      ${isRisky(rs)?'':`<button class="btn g sm" data-delskip="${log.id}">先留著</button>`}
     </div></div>`;}).join('');
 
   $('#ready-list').innerHTML=ready.length?ready.map(({g,st})=>
@@ -2752,8 +2759,10 @@ document.addEventListener('click',e=>{
     l.deletedAt=Date.now();l.flag='';save();render();toast('已標記為刪除');
   }
   if(d.delskip){
-    // 不動 expireAt / flag，只是暫時不提醒——原因本身還在
+    // 不動 expireAt / flag，只是暫時不提醒——原因本身還在。
+    // 法規風險不給延後，按鈕平常也不會畫出來，這裡是第二道保險。
     const l=byId(db.logs,d.delskip);
+    if(isRisky(delReasons(l))){toast('這則是法規風險，不能延後');return;}
     l.snoozeUntil=Date.now()+7*DAY;
     save();render();toast('7 天後再提醒');
   }
@@ -2794,6 +2803,7 @@ document.addEventListener('click',e=>{
   }
   if(d.wzsnooze){
     const l=byId(db.logs,d.wzsnooze);
+    if(l&&isRisky(delReasons(l))){toast('這則是法規風險，不能延後');return;}
     if(l){l.snoozeUntil=Date.now()+7*DAY;save();}
     wizardNext();
   }
@@ -2891,20 +2901,29 @@ function wizardShow(){
          ${log.tplName?'　·　'+esc(log.tplName):''}<br>
          <b style="color:var(--crit)">${esc(rs.length?rs.join('、'):'已不在待刪清單')}</b></div>
      </div>
-     <ol class="wz-steps">
+     ${url?`<ol class="wz-steps">
        <li>按「開${th?'Threads':'社團'}」，會開一個新分頁</li>
        <li>找到這篇貼文，點右上角「⋯」→ <b>刪除貼文</b></li>
        <li>回到這裡，按「✓ 已經刪掉了」</li>
-     </ol>
+     </ol>`:`<ol class="wz-steps">
+       <li>這個目標<b>沒有社團網址</b>${g?'':'，而且已經從你的發布目標清單移除了'}，
+           所以沒辦法幫你一鍵開啟</li>
+       <li>到 FB 搜尋這個社團，或用「活動紀錄」找自己的舊貼文：
+           大頭貼 → 設定與隱私 → 活動紀錄 → 篩選「貼文」</li>
+       <li>刪掉後回到這裡，按「✓ 已經刪掉了」</li>
+     </ol>`}
      <div class="wz-acts">
        ${url?`<a class="btn g" href="${esc(url)}" target="_blank" rel="noopener noreferrer">↗ 開${th?'Threads':'社團'}</a>`
-            :`<button class="btn g" disabled>沒有填網址</button>`}
+            :`<a class="btn g" href="https://www.facebook.com/me/allactivity" target="_blank" rel="noopener noreferrer">↗ 開 FB 活動紀錄</a>`}
        <button class="btn" data-wzdone="${log.id}">✓ 已經刪掉了</button>
      </div>
      <div class="wz-acts" style="margin-top:8px">
-       <button class="btn g" data-wzsnooze="${log.id}">先留著（7 天後再問）</button>
+       ${isRisky(rs)?'':`<button class="btn g" data-wzsnooze="${log.id}">先留著（7 天後再問）</button>`}
        <button class="btn g" data-wzskip="1">跳過這則</button>
-     </div>`;
+     </div>
+     ${isRisky(rs)?`<p class="hint" style="margin:11px 0 0">
+       這則是法規風險，所以沒有「先留著」可以按。今天跳過也行——
+       明天它還是會擋在你面前。</p>`:''}`;
   // 已經開著就只換內容——對同一個 dialog 再 showModal() 會爆掉
   if($('#dlg').open){$('#dlg-h').textContent='下架清理';$('#dlg-b').innerHTML=html;}
   else openDlg('下架清理',html,null,{readOnly:true});
@@ -2916,8 +2935,12 @@ $('#x-audit').addEventListener('click',()=>{
   const q=s=>`"${String(s??'').replace(/"/g,'""')}"`;
   const rows=[...db.logs].sort((a,b)=>b.at-a.at).map(l=>{
     const g=byId(db.groups,l.groupId), rs=delReasons(l);
-    const state=l.deletedAt?'已下架'
+    const snoozed=l.snoozeUntil&&Date.now()<l.snoozeUntil;
+    // 這一欄講的是「貼文」的狀態。物件本身也有一個叫「已下架」的狀態，
+    // 兩個擺在同一張表會看錯，所以這裡一律寫「貼文已刪除」。
+    const state=l.deletedAt?'貼文已刪除'
       :rs.length?'待下架：'+rs.join('、')
+      :snoozed?`延後中（${fmtDate(l.snoozeUntil)} 再提醒）`
       :l.expireAt?'排定下架':'無須下架';
     const over=(!l.deletedAt&&l.expireAt&&Date.now()>=l.expireAt)
       ? Math.floor((Date.now()-l.expireAt)/DAY) : '';
